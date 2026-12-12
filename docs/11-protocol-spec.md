@@ -320,6 +320,8 @@ python tests/test_protocol_vectors.py    # 向量断言（CI 已接入）
 
 ## 11.9 版本回归清单
 
+> **7.5.1（Windows）**　[构建与客户端实测](../reports/13-7.5.1-Windows客户端与刷新故障对照.md) 确认内核更新到 v1.19.34，仍可见 AnyTLS。下表各项保留原实测版本。离线向量通过或界面导入成功，都不能单独证明新版线上信封、请求或身份材料与 7.3.1 相同。
+
 升级客户端时只需重跑这几项（`python tools/windows/verify_build.py <安装目录>` 可自动核对）：
 
 | 检查项 | 7.2.3 → 7.3.1 实测 |

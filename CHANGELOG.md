@@ -4,6 +4,13 @@
 
 ## [未发布]
 
+### Windows 7.5.1 对照与刷新诊断
+
+- [报告 13](reports/13-7.5.1-Windows客户端与刷新故障对照.md) 记录客户端版本、组件哈希、刷新和网络诊断。未将旧版协议向量标为新版实测。
+- `tools/windows/verify_build.py --manifest-only` 校验清单中每个文件的大小和 SHA-256，缺少清单时返回失败。
+- `src/apex_fetch.py` 区分登录、账户查询和订阅下载失败。合并模式在两个来源都不可用时直接退出，保留旧文件。测试模式不再另存 v1 原文。
+- 登录和异常日志不再输出账号、令牌、原始响应片段或整条节点配置。新增离线回归用例并接入 CI。
+
 ### 新增
 
 - `scripts/local.sh`（Linux/macOS）与 `scripts/local.ps1`（Windows）一键脚本：

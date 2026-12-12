@@ -13,6 +13,7 @@
     <a href="NOTICE-LEGAL.md"><img alt="Usage" src="https://img.shields.io/badge/usage-authorized%20research-orange?style=flat-square"></a>
     <img alt="Platform" src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20Android%20%7C%20OpenWrt-334155?style=flat-square">
     <img alt="Client" src="https://img.shields.io/badge/client-7.2.3%20~%207.3.1-0b7285?style=flat-square">
+    <img alt="Windows build" src="https://img.shields.io/badge/Windows%20build-7.5.1-0b7285?style=flat-square">
     <img alt="Runtime" src="https://img.shields.io/badge/runtime-2026.10.27--r1-6b7280?style=flat-square">
     <a href="https://github.com/Angel-Gril/FlyBird-ProtocolAnalysis/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/Angel-Gril/FlyBird-ProtocolAnalysis/ci.yml?style=flat-square&label=ci"></a>
   </p>
@@ -32,6 +33,8 @@
 ---
 
 > 仅用于**授权范围内的安全研究**与互通性研究。详见 [NOTICE-LEGAL.md](NOTICE-LEGAL.md)。
+
+**2026-12-12 · [Windows 7.5.1 对照报告](reports/13-7.5.1-Windows客户端与刷新故障对照.md)**　官方客户端两次提示导入成功。内核更新到 Mihomo v1.19.34，组件清单 99 项通过校验。新版订阅格式尚未完成独立验证。
 
 ## 📖 简介
 
@@ -347,7 +350,7 @@ rm -rf /opt/apex /etc/apex-fetch /var/lib/apex-fetch
 │   ├── 08-serverless.md          GitHub Actions / Cloudflare Worker 部署
 │   ├── 09-v1-legacy-endpoint.md  遗留明文线路（v1）深度对照
 │   └── 11-protocol-spec.md       **面板/订阅协议规格（规范性，配套向量）**
-├── reports/                  # 22 篇过程报告（已脱敏）
+├── reports/                  # 版本对照与过程报告（已脱敏）
 ├── src/
 │   ├── apex_fetch.py            抓取器（--source v2|v1|both）
 │   ├── apex_protocol.py         **参考实现库（登录/下载/APXS/配置，可注入传输）**
@@ -362,9 +365,9 @@ rm -rf /opt/apex /etc/apex-fetch /var/lib/apex-fetch
 │   ├── mitm_observe.py          TLS 终止观察代理
 │   ├── gdb/                     gdb 断点抓参与 dump 明文
 │   ├── netns/                   隔离运行官方客户端
-│   ├── windows/                 7.3.1 回归三件套
+│   ├── windows/                 Windows 构建回归工具
 │   │   ├── unpack_installer.ps1     Inno Setup 静默解包 + 清单 + 还原
-│   │   ├── verify_build.py          常量/证书/信封/组件清单一次性核对
+│   │   ├── verify_build.py          构建核对，支持 --manifest-only 逐文件校验
 │   │   └── fetch_config.py          oss 证书拉配置（严格 TLS + 签名策略 + DNS/DoH 兜底）
 │   └── mem/aes_scan.c           [备用] AES-NI 密钥扫描内核
 ├── deploy/                   # systemd + Docker
@@ -412,6 +415,13 @@ rm -rf /opt/apex /etc/apex-fetch /var/lib/apex-fetch
 更新内容全部是客户端侧：虚拟网卡安装优化、校园网模式、节点选择 UI、代理类型说明。
 服务端与协议未变——实测 `aesID=1`、k1 仍可解密、74 节点结构一致；
 新版 APK 里 `k1/k2/k3` 与 `apex-sub-sign-v2` 均未变化。**不需要任何调整。**
+</details>
+
+<details>
+<summary><b>7.5.1 可以刷新，但脚本显示 0 节点，是什么原因？</b></summary>
+
+先看登录和下载阶段是否取得响应。旧版合并模式在两条线路都失败后仍构造空配置，可能让节点数错误掩盖最初的超时。现在会直接报告两个来源都失败并保留原文件。客户端诊断还需区分订阅导入、账号服务和节点访问。详见 [报告 13](reports/13-7.5.1-Windows客户端与刷新故障对照.md)。
+
 </details>
 
 <details>
