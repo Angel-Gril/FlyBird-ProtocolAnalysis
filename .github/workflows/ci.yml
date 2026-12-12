@@ -82,6 +82,11 @@ jobs:
           pip install --quiet cryptography
           python tests/test_protocol_vectors.py
 
+      - name: 刷新失败保护与 Windows 组件清单（离线）
+        run: |
+          python tests/test_refresh_diagnostics.py
+          python tests/test_windows_manifest.py
+
       - name: 敏感串扫描（防止误提交凭据）
         run: |
           set +e

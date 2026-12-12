@@ -6,13 +6,14 @@ verify_build.py — 对 Windows 客户端安装目录做一次「协议常量是
 用法:
     python verify_build.py "C:\\rev\\apex-7.3.1"            # 目录或 app.so 均可
     python verify_build.py <dir> --json out.json
+    python verify_build.py <dir> --manifest-only
 
 检查项:
   1) k1 / k2 / k3 三常量是否仍为已知值（默认值来自 7.2.3 起沿用的内置常量）
   2) APXS / apex-sub-v2 / apex-sub-sign-v2 / apex-config-v1 / apex UA 标记
   3) mTLS 证书包（裸 JSON 或 base64(JSON) 两种序列化都认）→ CN / 序列号 / 指纹
   4) APXS v2 信封：k1 + CTR(nonce‖0x00000002) 构造→解密往返自测
-  5) apex-windows-components.json 与 ApexCore.exe / Apex.exe 实测 sha256 是否自洽
+  5) 检查组件清单中每个文件的大小与 SHA-256（可用 --manifest-only 单独运行）
 
 退出码: 0 全部通过 / 1 有不一致 / 2 输入不成立
 依赖: cryptography（标准安装即可）
@@ -24,6 +25,7 @@ import base64
 import hashlib
 import json
 import os
+from pathlib import Path, PureWindowsPath
 import re
 import struct
 import sys
@@ -171,33 +173,80 @@ def check_envelope(res):
              "aesID": aes_id, "signID": sign_id})
 
 
-def check_manifest(appdir, res):
-    man_path = os.path.join(appdir, "apex-windows-components.json")
-    if not os.path.exists(man_path):
-        res.put("component_manifest", True, "无清单（此版本未引入组件校验）")
+def check_manifest(appdir, res, *, required=False):
+    root = Path(appdir).resolve()
+    path = root / "apex-windows-components.json"
+    if not path.exists():
+        res.put("component_manifest", not required,
+                "缺少组件清单" if required else "无组件清单，跳过检查")
         return
-    man = json.load(open(man_path, encoding="utf-8"))
-    entry = {f["path"]: f["sha256"] for f in man.get("files", [])}
+    try:
+        man = json.loads(path.read_text(encoding="utf-8-sig"))
+        if not isinstance(man, dict) or not isinstance(man.get("files"), list):
+            raise ValueError
+    except (OSError, ValueError):
+        res.put("component_manifest", False, "组件清单格式无效或无法读取")
+        return
 
-    def sha(p):
-        return hashlib.sha256(open(p, "rb").read()).hexdigest() if os.path.exists(p) else None
+    files = man["files"]
+    seen, actual, expected, errors = set(), {}, {}, []
+    for index, item in enumerate(files):
+        name = item.get("path") if isinstance(item, dict) else None
+        if not isinstance(name, str) or not name:
+            errors.append(f"#{index}: invalid path")
+            continue
+        rel = PureWindowsPath(name)
+        key = rel.as_posix().casefold()
+        if (rel.anchor or ".." in rel.parts or ":" in name or not rel.parts
+                or key in seen or any(part.endswith((" ", ".")) for part in rel.parts)):
+            errors.append(f"#{index}: invalid or duplicate path")
+            continue
+        seen.add(key)
+        digest, size = item.get("sha256"), item.get("size")
+        if (not isinstance(digest, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", digest)
+                or type(size) is not int or size < 0):
+            errors.append(f"{name}: invalid size or hash")
+            continue
+        expected[key] = digest.lower()
+        try:
+            file = root.joinpath(*rel.parts).resolve(strict=True)
+            if not file.is_relative_to(root) or not file.is_file():
+                errors.append(f"#{index}: invalid file")
+                continue
+            if file.stat().st_size != size:
+                errors.append(f"{name}: size mismatch")
+                continue
+            sha = hashlib.sha256()
+            with file.open("rb") as f:
+                for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                    sha.update(chunk)
+            actual[key] = sha.hexdigest()
+            if actual[key] != expected[key]:
+                errors.append(f"{name}: SHA-256 mismatch")
+        except (OSError, RuntimeError, ValueError):
+            errors.append(f"#{index}: missing or unreadable file")
 
-    core_actual = sha(os.path.join(appdir, "ApexCore.exe"))
-    gui_actual = sha(os.path.join(appdir, "Apex.exe"))
-    detail = {
+    core = actual.get("apexcore.exe")
+    gui = actual.get("apex.exe")
+    core_match = bool(core and core == str(man.get("core_sha256")).lower())
+    if not core_match:
+        errors.append("ApexCore.exe: missing or inconsistent core_sha256")
+    if not gui:
+        errors.append("Apex.exe: missing or unreadable")
+    res.put("component_manifest", not errors, {
         "schema": man.get("schema"),
         "service_name": man.get("service_name"),
-        "files": len(man.get("files", [])),
+        "files": len(files),
+        "checked": len(actual),
+        "errors": errors,
         "core_sha256_manifest": man.get("core_sha256"),
-        "core_sha256_actual": core_actual,
-        "core_match": core_actual == man.get("core_sha256"),
-        "apex_exe_manifest": entry.get("Apex.exe"),
-        "apex_exe_actual": gui_actual,
+        "core_sha256_actual": core,
+        "core_match": core_match,
+        "apex_exe_manifest": expected.get("apex.exe"),
+        "apex_exe_actual": gui,
         "wintun_sha256": man.get("wintun_sha256"),
         "wintun_bytes": man.get("wintun_bytes"),
-    }
-    res.put("component_manifest",
-            detail["core_match"] and detail["apex_exe_manifest"] == gui_actual, detail)
+    })
 
 
 def _core_version_near_go(t: str) -> str | None:
@@ -241,10 +290,21 @@ def check_core_features(appdir, res):
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="7.3.x 构建的协议常量回归核对")
+    ap = argparse.ArgumentParser(description="Windows 客户端构建回归核对")
     ap.add_argument("target", help="安装目录 或 data/app.so")
     ap.add_argument("--json", default=None, help="结论输出路径（默认写在 app.so 同级）")
+    ap.add_argument("--manifest-only", action="store_true",
+                    help="仅核对安装目录中的组件清单，默认只输出到终端")
     a = ap.parse_args()
+
+    if a.manifest_only:
+        res = Result()
+        check_manifest(a.target, res, required=True)
+        report = json.dumps(res.checks["component_manifest"], ensure_ascii=False, indent=2)
+        if a.json:
+            Path(a.json).write_text(report + "\n", encoding="utf-8")
+        print(report)
+        return 0 if res.ok else 1
 
     appso = locate(a.target)
     # <app>\data\app.so 与"扁平证据目录\app.so"两种布局都要认
