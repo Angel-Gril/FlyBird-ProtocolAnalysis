@@ -84,6 +84,7 @@ jobs:
 
       - name: 刷新失败保护与 Windows 组件清单（离线）
         run: |
+          python tests/test_local_refresh.py
           python tests/test_refresh_diagnostics.py
           python tests/test_windows_manifest.py
 
@@ -104,6 +105,10 @@ jobs:
       - uses: actions/checkout@v4
       - name: 构建镜像
         run: docker build -f deploy/Dockerfile -t apex-fetch:ci .
+      - name: 验证镜像中的 Python 入口和校验依赖（离线）
+        run: |
+          docker run --rm --network none --entrypoint python3 apex-fetch:ci /app/apex_fetch.py --help
+          docker run --rm --network none --entrypoint python3 apex-fetch:ci -c "import yaml, cryptography.hazmat.primitives.asymmetric.ed25519"
       - name: 冒烟测试（无凭据时应快速失败并给出提示）
         run: |
           set +e

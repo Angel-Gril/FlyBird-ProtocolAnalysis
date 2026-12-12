@@ -18,7 +18,7 @@
 set -euo pipefail
 
 SRC_DIR=$(cd "$(dirname "$0")" && pwd)
-chmod +x "$SRC_DIR"/*.sh 2>/dev/null || true
+PY_SRC="$SRC_DIR/../src"
 CERT_SRC=${1:-}
 [ -n "$CERT_SRC" ] && [ -d "$CERT_SRC" ] || { echo "用法: $0 <证书目录>"; exit 2; }
 [ "$(id -u)" = 0 ] || { echo "需要 root"; exit 2; }
@@ -28,8 +28,13 @@ for f in api.crt api.key sub.crt sub.key; do
 done
 
 echo "== 1. 安装脚本 =="
+python3 "$SRC_DIR/../scripts/_check_env.py"
+for module in apex_fetch.py apxs_verify.py v1_legacy.py; do
+    [ -r "$PY_SRC/$module" ] || { echo "缺少源码文件：$module"; exit 2; }
+done
 install -d -m 0755 /opt/apex
-install -m 0755 "$SRC_DIR/apex_fetch.py" /opt/apex/apex_fetch.py
+install -m 0644 "$PY_SRC/apxs_verify.py" "$PY_SRC/v1_legacy.py" /opt/apex/
+install -m 0755 "$PY_SRC/apex_fetch.py" /opt/apex/apex_fetch.py
 install -m 0755 "$SRC_DIR/apex-fetch.sh" /opt/apex/apex-fetch.sh
 echo "   /opt/apex/apex_fetch.py, /opt/apex/apex-fetch.sh"
 

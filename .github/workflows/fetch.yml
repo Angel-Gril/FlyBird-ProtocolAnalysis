@@ -39,8 +39,20 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: 检查运行配置（只报告缺少的字段名）
+        env:
+          APEX_EMAIL: ${{ secrets.APEX_EMAIL }}
+          APEX_PASSWORD: ${{ secrets.APEX_PASSWORD }}
+          APEX_API_CERT_B64: ${{ secrets.APEX_API_CERT_B64 }}
+          APEX_API_KEY_B64: ${{ secrets.APEX_API_KEY_B64 }}
+          APEX_SUB_CERT_B64: ${{ secrets.APEX_SUB_CERT_B64 }}
+          APEX_SUB_KEY_B64: ${{ secrets.APEX_SUB_KEY_B64 }}
+        run: python3 scripts/_check_env.py --check-inputs
+
       - name: 安装依赖
-        run: pip install --quiet pyyaml pycryptodome
+        run: |
+          pip install --quiet pyyaml cryptography
+          python3 scripts/_check_env.py
 
       - name: 还原证书
         env:
@@ -50,11 +62,18 @@ jobs:
           SUB_KEY: ${{ secrets.APEX_SUB_KEY_B64 }}
         run: |
           set -euo pipefail
+          umask 077
           mkdir -p "$RUNNER_TEMP/certs"
           printf '%s' "$API_CERT" | base64 -d > "$RUNNER_TEMP/certs/api.crt"
           printf '%s' "$API_KEY"  | base64 -d > "$RUNNER_TEMP/certs/api.key"
           printf '%s' "$SUB_CERT" | base64 -d > "$RUNNER_TEMP/certs/sub.crt"
           printf '%s' "$SUB_KEY"  | base64 -d > "$RUNNER_TEMP/certs/sub.key"
+          for f in api.crt api.key sub.crt sub.key; do
+            if [[ ! -s "$RUNNER_TEMP/certs/$f" ]]; then
+              echo "::error::证书材料为空：$f"
+              exit 2
+            fi
+          done
           chmod 600 "$RUNNER_TEMP/certs/"*.key
           echo "证书已就位：$(ls "$RUNNER_TEMP/certs" | tr '\n' ' ')"
 
@@ -82,8 +101,8 @@ jobs:
           p, g, r = d.get("proxies") or [], d.get("proxy-groups") or [], d.get("rules") or []
           print(f"proxies={len(p)} groups={len(g)} rules={len(r)}")
           assert len(p) >= 20, "节点数过少"
-          for x in p:
-              assert all(k in x for k in ("name", "type", "server", "port")), x
+          for i, x in enumerate(p):
+              assert all(k in x for k in ("name", "type", "server", "port")), f"节点 {i} 缺少必要字段"
           print("ok")
           PY
 

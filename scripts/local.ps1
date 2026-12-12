@@ -52,7 +52,7 @@ function Show-Usage {
 # ---------------------------------------------------------------- check
 function Invoke-Check {
     $py = Get-PyCmd
-    & $py "$Root\scripts\_check_env.py"
+    & $py (Join-Path $PSScriptRoot '_check_env.py')
     if ($LASTEXITCODE -ne 0) { Die '环境检查未通过' }
     Write-Ok '环境检查通过'
 }
@@ -143,18 +143,28 @@ function Invoke-RunOne {
     New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
     Write-Host "`n── $S ─────────────────────────────" -ForegroundColor Cyan
     & (Get-PyCmd) (Join-Path $Root 'src\apex_fetch.py') --config $Conf --source $S --out (Join-Path $OutDir "$S.yaml")
-    if ($LASTEXITCODE -ne 0) { Write-Warn "$S 失败（继续）" }
 }
 
 function Invoke-Run {
     if (-not (Test-Path $Conf)) { Die "没有配置文件，先跑：$PSCommandPath init --certs <证书目录>" }
-    switch ($Source) {
-        'all' { foreach ($s in @('v2', 'v1', 'both')) { Invoke-RunOne $s } }
-        default { Invoke-RunOne $Source }
+    $requested = if ($Source -eq 'all') { @('v2', 'v1', 'both') } else { @($Source) }
+    $succeeded = @()
+    $status = 0
+    foreach ($s in $requested) {
+        Invoke-RunOne $s
+        if ($LASTEXITCODE -eq 0) {
+            $succeeded += $s
+        } else {
+            $status = $LASTEXITCODE
+            Write-Warn "$s 本次失败，已有文件未计入汇总"
+        }
     }
-
-    Write-Host "`n── 汇总 ────────────────────────────" -ForegroundColor Cyan
-    & (Get-PyCmd) "$Root\scripts\_summary.py" $OutDir
+    if ($succeeded.Count -gt 0) {
+        Write-Host "`n── 本轮成功 ──────────────────────────" -ForegroundColor Cyan
+        & (Get-PyCmd) (Join-Path $PSScriptRoot '_summary.py') $OutDir @succeeded
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    }
+    if ($status -ne 0) { exit $status }
 }
 
 # ---------------------------------------------------------------- main

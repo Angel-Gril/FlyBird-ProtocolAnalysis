@@ -23,17 +23,17 @@ ENV PYTHONUNBUFFERED=1 \
     ONCE=0 \
     APEX_CONF=/tmp/apex-fetch.conf
 
-# 运行依赖：pyyaml 做严格校验，pycryptodome 做 AES-CTR（无则回退 openssl）
+# Python 抓取器在加载时导入本地模块，完整性校验依赖 cryptography。
 RUN apt-get update \
  && apt-get install -y --no-install-recommends openssl ca-certificates \
- && pip install --no-cache-dir pyyaml pycryptodome \
+ && pip install --no-cache-dir pyyaml pycryptodome cryptography \
  && rm -rf /var/lib/apt/lists/*
 
 # 非 root 运行（uid 1000，便于挂载卷写权限）
 RUN useradd -u 1000 -m -s /usr/sbin/nologin apex
 
 WORKDIR /app
-COPY src/apex_fetch.py /app/apex_fetch.py
+COPY src/apex_fetch.py src/apxs_verify.py src/v1_legacy.py /app/
 COPY src/apxs_decrypt.py /app/apxs_decrypt.py
 COPY deploy/docker-entrypoint.sh /app/entrypoint.sh
 COPY deploy/healthcheck.py /app/healthcheck.py

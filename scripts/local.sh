@@ -88,23 +88,34 @@ EOF
 # ---------------------------------------------------------------- run
 run_one() { # run_one <v1|v2|both>
     local src=$1
-    mkdir -p "$OUT"
+    mkdir -p "$OUT" || return $?
     printf '\n── %s ─────────────────────────────\n' "$src"
-    python3 "$ROOT/src/apex_fetch.py" --config "$CONF" --source "$src" --out "$OUT/$src.yaml" \
-        || c_warn "$src 失败（继续）"
+    python3 "$ROOT/src/apex_fetch.py" --config "$CONF" --source "$src" --out "$OUT/$src.yaml"
 }
 
 cmd_run() {
-    local source="${1:-all}"
+    local source="${1:-all}" s rc=0
+    local -a requested succeeded=()
     [ -f "$CONF" ] || die "没有配置文件，先跑：$0 init --certs <证书目录>"
     [ -f "$ROOT/src/apex_fetch.py" ] || die "找不到 src/apex_fetch.py"
     case "$source" in
-        all)        for s in v2 v1 both; do run_one "$s"; done ;;
-        v1|v2|both) run_one "$source" ;;
-        *)          die "--source 只能是 v1 / v2 / both / all" ;;
+        all) requested=(v2 v1 both) ;;
+        v1|v2|both) requested=("$source") ;;
+        *) die "--source 只能是 v1 / v2 / both / all" ;;
     esac
-    printf '\n── 汇总 ────────────────────────────\n'
-    python3 "$ROOT/scripts/_summary.py" "$OUT"
+    for s in "${requested[@]}"; do
+        if run_one "$s"; then
+            succeeded+=("$s")
+        else
+            rc=$?
+            c_warn "$s 本次失败，已有文件未计入汇总"
+        fi
+    done
+    if (( ${#succeeded[@]} )); then
+        printf '\n── 本轮成功 ──────────────────────────\n'
+        python3 "$ROOT/scripts/_summary.py" "$OUT" "${succeeded[@]}" || return $?
+    fi
+    return "$rc"
 }
 
 # ---------------------------------------------------------------- main
@@ -122,7 +133,7 @@ done
 case "$cmd" in
     init)  cmd_check; cmd_init "$src_arg" ;;
     run)   cmd_run "$source_arg" ;;
-    all)   cmd_check; cmd_init "$src_arg"; cmd_run all ;;
+    all)   cmd_check; cmd_init "$src_arg"; cmd_run "$source_arg" ;;
     check) cmd_check ;;
     ""|-h|--help) usage ;;
     *) die "未知命令：$cmd（可用：init / run / all / check）" ;;
