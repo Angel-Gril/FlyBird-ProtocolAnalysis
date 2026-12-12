@@ -19,8 +19,10 @@
 工作流：[`.github/workflows/fetch.yml`](../.github/workflows/fetch.yml)
 
 ```
-checkout → 还原证书 → 写配置 → python3 src/apex_fetch.py → 校验 → 清理凭据
+checkout → 检查输入与依赖 → 还原证书 → 写配置 → Python 抓取 → 校验 → 清理凭据
 ```
+
+`ci` 运行离线测试和镜像检查，`fetch` 才执行定时抓取。前者成功只表示构建和离线测试通过。缺少或只有空白的必填项会在预检阶段返回退出码 2，只显示变量名。预检通过也不能证明证书配对或上游授予了下载权限。
 
 ### 需要的 Secrets
 

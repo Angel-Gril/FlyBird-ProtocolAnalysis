@@ -34,6 +34,8 @@
 
 > 仅用于**授权范围内的安全研究**与互通性研究。详见 [NOTICE-LEGAL.md](NOTICE-LEGAL.md)。
 
+**2026-12-12 · [刷新超时与出口路径对照](reports/14-刷新超时与出口路径对照.md)**　固定同一目标后比较直连与另一条路径，区分网络、HTTP、输入配置和本地旧缓存。
+
 **2026-12-12 · [Windows 7.5.1 对照报告](reports/13-7.5.1-Windows客户端与刷新故障对照.md)**　官方客户端两次提示导入成功。内核更新到 Mihomo v1.19.34，组件清单 99 项通过校验。新版订阅格式尚未完成独立验证。
 
 ## 📖 简介
@@ -48,7 +50,7 @@ FlyBird-ProtocolAnalysis 是一套面向**多平台代理客户端**的协议逆
 > 账号密码、登录 Token 和节点**只在内存中使用**，不写入配置文件或缓存。
 
 本项目完整还原了信封格式与加密算法，并给出**四条从"内存取证"到"纯协议"**的提取路线，
-最终产物是一个 **8 秒、零依赖**的纯 Python 实现，以及配套的 systemd / Docker 部署方案。
+仓库提供 Python 抓取器以及 systemd / Docker 部署方案。完整校验使用 PyYAML 和 cryptography。
 
 ## ✨ 功能特性
 
@@ -160,7 +162,11 @@ python3 src/apex_fetch.py --config cfg --source both   # 两份合并
 > 两张证书在 **Cloudflare Workers**（mTLS 绑定）与 **GitHub Actions**（Secrets）上都能直接部署，
 > 见 [docs/08 §8.5](docs/08-serverless.md)。
 
-### A. 一键脚本（本地最快）
+### A. 本地脚本
+
+运行前可用 `python scripts/_check_env.py` 离线检查 Python 依赖。该检查不登录，也不验证账号权限。
+
+`run` 仅汇总本次成功的线路。批量执行时，只要有一项失败，命令就返回非零退出码，已成功的文件仍会保留。旧配置可能仍在磁盘上，不能据此认定刷新成功。
 
 Linux / macOS：
 
@@ -223,7 +229,7 @@ docker run --rm \
 ### C. systemd（服务器长期驻留）
 
 ```bash
-sudo ./deploy/install.sh /path/to/certs
+sudo bash ./deploy/install.sh /path/to/certs
 sudo systemctl start apex-fetch.service
 /opt/apex/apex-fetch.sh status
 ```
@@ -373,8 +379,7 @@ rm -rf /opt/apex /etc/apex-fetch /var/lib/apex-fetch
 ├── deploy/                   # systemd + Docker
 ├── scripts/                  # local.sh / local.ps1（一键本地运行 + 自检 + 汇总）
 ├── workers/apex-fetch/       # Cloudflare Worker（边缘部署，同样支持 v1/v2/both）
-├── tests/                    # 离线单测（v1 解析 / 合并）
-├── tests/                    # 离线单测（APXS 向量 / 配置签名 / v1 解析）
+├── tests/                    # 离线单测（APXS 向量 / 配置签名 / v1 解析 / 刷新结果）
 └── samples/                  # 脱敏样例（含 v1 明文样本）
 ```
 
