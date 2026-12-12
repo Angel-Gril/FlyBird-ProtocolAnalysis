@@ -33,6 +33,7 @@ import base64
 import json
 import os
 import re
+import socket
 import ssl
 import subprocess
 import sys
@@ -61,6 +62,28 @@ SOURCES = ("v2", "v1", "both")
 
 def log(msg: str):
     print(f"{time.strftime('%H:%M:%S')} {msg}", flush=True)
+
+
+class FetchError(RuntimeError):
+    """只包含可以直接写入日志的阶段与错误类别。"""
+
+
+def request_error(exc: Exception) -> str:
+    """保留网络失败类别，不把请求 URL、错误响应或凭据写进日志。"""
+    reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+    if isinstance(reason, socket.gaierror):
+        return "DNS 解析失败"
+    if isinstance(reason, ssl.SSLCertVerificationError):
+        return "TLS 证书校验失败"
+    if isinstance(reason, ssl.SSLError):
+        return "TLS 握手或传输失败"
+    if isinstance(reason, TimeoutError):
+        return "请求超时"
+    if isinstance(reason, OSError):
+        return f"网络或文件错误（{type(reason).__name__}，errno={reason.errno}）"
+    if isinstance(exc, FetchError):
+        return str(exc)
+    return f"请求处理失败（{type(exc).__name__}）"
 
 
 def load_config(path: Path) -> dict:
@@ -95,6 +118,13 @@ def http(url: str, method="GET", headers=None, body: bytes | None = None,
         return e.code, e.read()
 
 
+def request_stage(stage: str, *args, **kwargs):
+    try:
+        return http(*args, **kwargs)
+    except (OSError, ValueError) as exc:
+        raise FetchError(f"{stage}：{request_error(exc)}") from None
+
+
 def aes_ctr(key: bytes, iv: bytes, data: bytes) -> bytes:
     try:
         from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
@@ -109,9 +139,9 @@ def aes_ctr(key: bytes, iv: bytes, data: bytes) -> bytes:
 
 def decrypt_apxs(blob: bytes, key_b64: str) -> tuple[bytes, int, int]:
     if len(blob) < 25 + TRAILER or blob[:4] != APXS_MAGIC:
-        raise RuntimeError(f"不是 APXS（前 4 字节 {blob[:4]!r}，长度 {len(blob)}）")
+        raise FetchError(f"不是 APXS（长度 {len(blob)}）")
     if blob[4] != APXS_VERSION:
-        raise RuntimeError(f"不支持的 APXS 版本 0x{blob[4]:02x}")
+        raise FetchError(f"不支持的 APXS 版本 0x{blob[4]:02x}")
     aes_id = int.from_bytes(blob[5:9], "big")
     sign_id = int.from_bytes(blob[9:13], "big")
     nonce = blob[13:25]
@@ -129,20 +159,20 @@ def validate_yaml(text: str, min_nodes: int) -> tuple[int, int, int]:
     if yaml:
         doc = yaml.safe_load(text)
         if not isinstance(doc, dict):
-            raise RuntimeError("结果不是 YAML 映射")
+            raise FetchError("结果不是 YAML 映射")
         proxies = doc.get("proxies") or []
         groups = doc.get("proxy-groups") or []
         rules = doc.get("rules") or []
         if len(proxies) < min_nodes:
-            raise RuntimeError(f"节点数 {len(proxies)} < 阈值 {min_nodes}")
+            raise FetchError(f"节点数 {len(proxies)} < 阈值 {min_nodes}")
         for p in proxies:
             for f in ("name", "type", "server", "port"):
                 if f not in p:
-                    raise RuntimeError(f"节点缺少字段 {f}: {p}")
+                    raise FetchError(f"节点缺少字段 {f}")
         return len(proxies), len(groups), len(rules)
     n = len(re.findall(r"(?m)^\s*- name:", text))
     if n < min_nodes:
-        raise RuntimeError(f"节点数 {n} < 阈值 {min_nodes}（无 PyYAML，按行数粗判）")
+        raise FetchError(f"节点数 {n} < 阈值 {min_nodes}（无 PyYAML，按行数粗判）")
     return n, text.count("proxy-groups:"), text.count("rules:")
 
 
@@ -172,38 +202,37 @@ def fetch_v2(api, sub, ua, email, password, api_cert, sub_cert, key_b64, sign_ke
     hdr = {"user-agent": ua, "accept": "application/json",
            "content-type": "application/json; charset=utf-8"}
 
-    st, body = http(f"{api}/v2/auth/token", "POST", hdr,
-                    json.dumps({"email": email, "password": password}).encode(),
-                    cert=api_cert, insecure=insecure)
+    st, body = request_stage("登录", f"{api}/v2/auth/token", "POST", hdr,
+                             json.dumps({"email": email, "password": password}).encode(),
+                             cert=api_cert, insecure=insecure)
     if st != 200:
-        raise RuntimeError(f"v2 登录失败 HTTP {st}（{len(body)}B）—— 检查账号密码与 api 证书")
+        raise FetchError(f"v2 登录失败 HTTP {st}（{len(body)}B）")
     try:
         data = json.loads(body)["data"]
     except Exception:
-        raise RuntimeError(f"v2 登录响应无法解析：{body[:120]!r}")
+        raise FetchError(f"v2 登录响应无法解析（{len(body)}B）") from None
     auth_data, access_key = data.get("auth_data"), data.get("token")
     if not auth_data or not access_key:
-        raise RuntimeError(f"v2 登录响应缺字段：{list(data.keys())}")
-    log(f"v2 登录成功，access_key={access_key}")
+        raise FetchError("v2 登录响应缺少必要字段")
+    log("v2 登录成功")
 
-    st, body = http(f"{api}/v2/feed/access-token", "GET",
-                    {"user-agent": ua, "accept": "application/json",
-                     "authorization": auth_data}, cert=api_cert, insecure=insecure)
+    st, body = request_stage("账户查询", f"{api}/v2/feed/access-token", "GET",
+                             {"user-agent": ua, "accept": "application/json",
+                             "authorization": auth_data}, cert=api_cert, insecure=insecure)
     if st == 200:
         try:
             d2 = json.loads(body).get("data") or {}
-            plan = (d2.get("plan") or {}).get("name", "")
-            log(f"v2 账户：{d2.get('email', '?')} 套餐={plan} 已用={d2.get('d', 0)} 到期={d2.get('expired_at', 0)}")
             access_key = d2.get("token") or access_key
+            log("v2 账户信息已读取")
         except Exception:
             log("v2 账户信息解析失败（忽略）")
     else:
         log(f"v2 access-token HTTP {st}（继续尝试下载）")
 
-    st, body = http(f"{sub}/v2/feed/download?access_key={access_key}", "GET",
-                    {"user-agent": ua, "accept": "*/*"}, cert=sub_cert, insecure=insecure)
+    st, body = request_stage("订阅下载", f"{sub}/v2/feed/download?access_key={access_key}", "GET",
+                             {"user-agent": ua, "accept": "*/*"}, cert=sub_cert, insecure=insecure)
     if st != 200:
-        raise RuntimeError(f"v2 下载失败 HTTP {st}（{len(body)}B）—— 检查 subscription 证书与 UA")
+        raise FetchError(f"v2 下载失败 HTTP {st}（{len(body)}B）")
     log(f"v2 下载成功：{len(body)}B")
 
     # 完整性校验（GCM tag + Ed25519 签名）。验不过默认拒绝，避免把被改过的订阅发出去。
@@ -213,9 +242,9 @@ def fetch_v2(api, sub, ua, email, password, api_cert, sub_cert, key_b64, sign_ke
         log("v2 校验通过：tag=OK 签名=OK")
     else:
         msg = (f"tag={'OK' if info.get('tag_ok') else 'FAIL'} "
-               f"签名={'OK' if info.get('sig_ok') else 'FAIL'} {info.get('sig_error') or ''}").strip()
+               f"签名={'OK' if info.get('sig_ok') else 'FAIL'}")
         if require:
-            raise RuntimeError(f"v2 完整性校验失败（{msg}）—— 可用 APXS_VERIFY=0 跳过（不建议）")
+            raise FetchError(f"v2 完整性校验失败（{msg}）—— 可用 APXS_VERIFY=0 跳过（不建议）")
         log(f"v2 校验失败但已放行：{msg}")
 
     plain, aes_id, sign_id = decrypt_apxs(body, key_b64)
@@ -227,24 +256,24 @@ def fetch_v1(api, ua, email, password, api_cert, insecure) -> tuple[str, dict]:
     """v1 遗留线路：登录 → 明文 URI 列表（无需解密）"""
     hdr = {"user-agent": ua, "accept": "application/json",
            "content-type": "application/json; charset=utf-8"}
-    st, body = http(f"{api}/api/v1/passport/auth/login", "POST", hdr,
-                    json.dumps({"email": email, "password": password}).encode(),
-                    cert=api_cert, insecure=insecure)
+    st, body = request_stage("登录", f"{api}/api/v1/passport/auth/login", "POST", hdr,
+                             json.dumps({"email": email, "password": password}).encode(),
+                             cert=api_cert, insecure=insecure)
     if st != 200:
-        raise RuntimeError(f"v1 登录失败 HTTP {st}（{len(body)}B）—— 该部署可能已下线 v1 接口")
+        raise FetchError(f"v1 登录失败 HTTP {st}（{len(body)}B）")
     try:
         data = json.loads(body)["data"]
     except Exception:
-        raise RuntimeError(f"v1 登录响应无法解析：{body[:120]!r}")
+        raise FetchError(f"v1 登录响应无法解析（{len(body)}B）") from None
     token = data.get("token")
     if not token:
-        raise RuntimeError(f"v1 登录响应缺 token：{list(data.keys())}")
-    log(f"v1 登录成功，token={token}")
+        raise FetchError("v1 登录响应缺少必要字段")
+    log("v1 登录成功")
 
-    st, body = http(f"{api}/api/v1/client/subscribe?token={token}", "GET",
-                    {"user-agent": ua, "accept": "*/*"}, cert=api_cert, insecure=insecure)
+    st, body = request_stage("订阅下载", f"{api}/api/v1/client/subscribe?token={token}", "GET",
+                             {"user-agent": ua, "accept": "*/*"}, cert=api_cert, insecure=insecure)
     if st != 200:
-        raise RuntimeError(f"v1 订阅失败 HTTP {st}（{len(body)}B）—— 需要 api 证书 + apex UA")
+        raise FetchError(f"v1 订阅失败 HTTP {st}（{len(body)}B）")
     text = body.decode("utf-8", "replace")
     log(f"v1 拉取成功：{len(body)}B（明文，未加密）")
     return text, data
@@ -304,10 +333,9 @@ def main() -> int:
             v2_text = fetch_v2(api, sub, ua, email, password, api_cert, sub_cert,
                                key_b64, sign_key_b64, a.insecure)
         except Exception as e:
+            log(f"v2 失败（{request_error(e)}）")
             if source == "v2":
-                log(f"失败：{e}")
                 return 1
-            log(f"v2 失败（{e}），继续仅用 v1")
 
     if source in ("v1", "both"):
         try:
@@ -318,18 +346,17 @@ def main() -> int:
             kinds: dict[str, int] = {}
             for p in v1_proxies:
                 kinds[p["type"]] = kinds.get(p["type"], 0) + 1
-            log(f"v1 解析：{len(v1_proxies)} 节点 {kinds}，跳过 {skipped}"
-                f"，流量剩余={v1_meta.get('remaining', '?')} 到期={v1_meta.get('expire_at', '?')}")
+            log(f"v1 解析：{len(v1_proxies)} 节点 {kinds}，跳过 {skipped}")
             if not v1_proxies:
-                raise RuntimeError("v1 节点没有全球可达的 DNS 地址（遗留线路可能已下线）")
-            if a.raw_v1:
+                raise FetchError("v1 节点没有全球可达的 DNS 地址（遗留线路可能已下线）")
+            if a.raw_v1 and not a.test:
                 Path(a.raw_v1).write_text(v1_text, encoding="utf-8")
-                log(f"v1 原文已另存：{a.raw_v1}")
+                log("v1 原文已另存")
         except Exception as e:
+            log(f"v1 失败（{request_error(e)}）")
             if source == "v1":
-                log(f"失败：{e}")
                 return 1
-            log(f"v1 失败（{e}），继续仅用 v2")
+            v1_proxies = []
 
     # ---- 组装 ----
     if source == "v2":
@@ -343,12 +370,15 @@ def main() -> int:
             return 1
         text = v1_legacy.build_config(v1_proxies, v1_meta)
     else:  # both
+        if not v2_text and not v1_proxies:
+            log("抓取失败：v2 和 v1 均未取得可用配置，保留已有文件")
+            return 1
         if v2_text and v1_proxies:
             try:
                 text = v1_legacy.merge_into_config(v2_text, v1_proxies)
                 log(f"合并：v2 + v1 = {len(v1_proxies)} 个 v1 节点已并入")
             except Exception as e:
-                log(f"合并失败（{e}），退化为仅 v2")
+                log(f"合并失败（{type(e).__name__}），退化为仅 v2")
                 text = v2_text
         else:
             text = v2_text or v1_legacy.build_config(v1_proxies, v1_meta)
@@ -357,7 +387,7 @@ def main() -> int:
     try:
         n, g, r = validate_yaml(text, min_nodes)
     except Exception as e:
-        log(f"校验失败：{e}")
+        log(f"校验失败：{request_error(e)}")
         return 1
     log(f"校验通过：{n} 节点 / {g} 分组 / {r} 条规则")
 
